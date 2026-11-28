@@ -1,18 +1,71 @@
-// Exact line-diff with a compact Myers frontier and retained matching runs.
+// The final unterminated line gets an LF prefix; no ordinary line key can contain LF.
 function lines(s) {
   const a = s.split('\n');
-  for (let i = 0; i < a.length - 1; ++i) a[i] += '\n';
-  if (a[a.length - 1] === '') a.pop();
+  const end = a.length - 1;
+  if (!a[end]) a.pop();
+  else a[end] = '\n' + a[end];
   return a;
+}
+
+// Compute a witnessed upper bound: ordered unique-line anchors, then
+// exact small gaps. Any path spanning these anchors is a valid edit script.
+function editUpper(a, b, ids) {
+  const n = a.length, m = b.length;
+  const loc = new Int32Array(ids + 1).fill(-1);
+  for (let j = 0; j < m; ++j) {
+    const id = b[j];
+    if (id) loc[id] = loc[id] === -1 ? j : -2;
+  }
+  const prev = new Int32Array(n), bestA = new Int32Array(n), bestB = new Int32Array(n);
+  let length = 0;
+  for (let i = 0; i < n; ++i) {
+    const j = loc[a[i]];
+    if (j < 0) continue;
+    let l = 0, r = length;
+    while (l < r) {
+      const q = (l + r) >>> 1;
+      if (bestB[q] < j) l = q + 1;
+      else r = q;
+    }
+    prev[i] = l === 0 ? -1 : bestA[l - 1];
+    bestA[l] = i; bestB[l] = j;
+    if (l === length) ++length;
+  }
+  if (length === 0) return n + m;
+  const row = new Uint8Array(65);
+  function gap(x0, x1, y0, y1) {
+    while (x0 < x1 && y0 < y1 && a[x0] === b[y0]) { ++x0; ++y0; }
+    while (x0 < x1 && y0 < y1 && a[x1 - 1] === b[y1 - 1]) { --x1; --y1; }
+    const xn = x1 - x0, yn = y1 - y0;
+    if (!xn || !yn || xn > 64 || yn > 64) return xn + yn;
+    row.fill(0, 0, yn + 1);
+    for (let x = x0; x < x1; ++x) {
+      const id = a[x];
+      let diagonal = 0;
+      for (let j = 1; j <= yn; ++j) {
+        const old = row[j];
+        row[j] = id === b[y0 + j - 1] ? diagonal + 1 : Math.max(old, row[j - 1]);
+        diagonal = old;
+      }
+    }
+    return xn + yn - 2 * row[yn];
+  }
+  let cost = 0, x = n, y = m;
+  for(let i = bestA[length - 1]; i >= 0; i = prev[i]){
+    const j = loc[a[i]];
+    cost += gap(i + 1, x, j + 1, y);
+    x = i; y = j;
+  }
+  return cost + gap(0, x, 0, y);
 }
 
 function matchedRuns(a, b, base, n, m) {
   if (!n || !m) return [];
   // IDs avoid repeated comparisons of long string contents in the search.
-  let da = a, db = b, shift = base;
-  if (n + m > 4096) {
+  const da = new Int32Array(n + 1), db = new Int32Array(m + 1);
+  let upper = n + m;
+  {
     const ids = new Map();
-    da = new Int32Array(n); db = new Int32Array(m); shift = 0;
     let id = 0;
     for (let i = 0; i < n; ++i) {
       const line = a[base + i];
@@ -20,8 +73,17 @@ function matchedRuns(a, b, base, n, m) {
       if (v === undefined) { v = ++id; ids.set(line, v); }
       da[i] = v;
     }
-    for (let i = 0; i < m; ++i) db[i] = ids.get(b[base + i]) ?? 0;
+    let shared = false;
+    for (let i = 0; i < m; ++i) {
+      db[i] = ids.get(b[base + i]) ?? 0;
+      if (db[i]) shared = true;
+    }
+    if (!shared) return [];
+    if (n + m > 4096) upper = editUpper(da.subarray(0, n), db.subarray(0, m), id);
   }
+  // Distinct terminators make reaching either end an ordinary mismatch.
+  da[n] = -1;
+  db[m] = -2;
   const off = m + 1;
   const furthest = new Int32Array(n + m + 3).fill(-1);
   const head = new Uint32Array(furthest.length);
@@ -39,13 +101,16 @@ function matchedRuns(a, b, base, n, m) {
   }
   // The caller stripped the common prefix, so the first snake is empty.
   furthest[off] = 0;
-  for (let d = 1; d <= n + m; ++d) {
+  const target = n - m;
+  for (let d = 1; d <= upper; ++d) {
     // Diagonals outside this band would require consuming more insertions
     // or deletions than either input contains, even without any matches.
-    const first = Math.max(-d, d - 2 * m);
-    const last = Math.min(d, 2 * n - d);
+    const first = Math.max(-d, d - 2 * m, target - upper + d);
+    const last = Math.min(d, 2 * n - d, target + upper - d);
+    let older = furthest[off + first - 1];
     for (let k = first, j = off + first; k <= last; k += 2, j += 2) {
-      const prevDel = furthest[j - 1], prevIns = furthest[j + 1];
+      const prevDel = older, prevIns = furthest[j + 1];
+      older = prevIns;
       let x = prevDel >= 0 && prevDel < n ? prevDel + 1 : -1;
       const ins = prevIns >= 0 && prevIns - k <= m ? prevIns : -1;
       let path;
@@ -58,9 +123,9 @@ function matchedRuns(a, b, base, n, m) {
       }
       let y = x - k;
       const start = x;
-      while (x < n && y < m && da[shift + x] === db[shift + y]) { ++x; ++y; }
+      while (da[x] === db[y]) { ++x; ++y; }
       if (x !== start) path = save(base + start, base + start - k, x - start, path);
-      if (x === n && y === m) {
+      if (x === n && k === target) {
         const runs = [];
         for (; path; path = nodes[path + 3]) runs.push([nodes[path], nodes[path + 1], nodes[path + 2]]);
         runs.reverse();
@@ -96,7 +161,7 @@ export function run(input) {
   }
   const out = [''];
   let count = 0;
-  const emit = (op, s) => { out.push(op + s); if (s.charCodeAt(s.length - 1) !== 10) out.push('\n%\n'); };
+  const emit = (op, s) => { out.push(s.charCodeAt(0) === 10 ? op + s.slice(1) + '\n%\n' : op + s + '\n'); };
   for (let f = 0; f < changes.length;) {
     let e = f;
     while (e + 1 < changes.length && changes[e + 1][0] - (changes[e][0] + changes[e][2]) <= 6) ++e;
