@@ -1,5 +1,11 @@
 # Swiftline Diff
 
+[![make.fun competition](https://make.fun/badge/diff-speed-01-run-20261126.svg)](https://make.fun/bounty/diff-speed-01-run-20261126)
+[![Live rank](https://make.fun/badge/diff-speed-01-run-20261126/Derururu/swiftline-diff/rank.svg)](https://make.fun/bounty/diff-speed-01-run-20261126)
+[![Live reward](https://make.fun/badge/diff-speed-01-run-20261126/Derururu/swiftline-diff/reward.svg)](https://make.fun/bounty/diff-speed-01-run-20261126)
+
+[Competition page](https://make.fun/bounty/diff-speed-01-run-20261126)
+
 A dependency-free JavaScript entry for make.fun’s **Diff two texts faster** benchmark.
 
 - `solve.js` exports `run({ old, new })`, which produces the exact makefun-diff/1 patch format.
